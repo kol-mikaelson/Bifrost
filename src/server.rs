@@ -20,8 +20,8 @@ use crate::{
 /// Returns only if `listener.accept()` fails at the OS level (e.g. EMFILE).
 pub async fn run(
     listener: TcpListener,
-    pool:     ClickHousePool,
-    handler:  Arc<dyn ProtocolHandler>,
+    pool: ClickHousePool,
+    handler: Arc<dyn ProtocolHandler>,
 ) -> anyhow::Result<()> {
     info!(addr = %listener.local_addr()?, "Bifrost proxy listening");
 
@@ -31,7 +31,7 @@ pub async fn run(
             .await
             .context("accept() failed on the proxy listener")?;
 
-        let pool    = pool.clone();
+        let pool = pool.clone();
         let handler = handler.clone();
 
         tokio::spawn(async move {
@@ -55,8 +55,8 @@ pub async fn run(
 /// Returns `(client_to_backend_bytes, backend_to_client_bytes)` on success.
 async fn handle_connection(
     mut client: TcpStream,
-    pool:       ClickHousePool,
-    handler:    Arc<dyn ProtocolHandler>,
+    pool: ClickHousePool,
+    handler: Arc<dyn ProtocolHandler>,
 ) -> anyhow::Result<(u64, u64)> {
     let backend_obj: Object<ClickHouseConnectionManager> = pool
         .get()

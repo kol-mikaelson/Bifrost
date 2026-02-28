@@ -179,8 +179,14 @@ mod tests {
         }
 
         let healthy = state.healthy_nodes.read().await;
-        let occurrences = healthy.iter().filter(|n| n.as_str() == "node1:9000").count();
-        assert_eq!(occurrences, 1, "node should appear exactly once after recovery");
+        let occurrences = healthy
+            .iter()
+            .filter(|n| n.as_str() == "node1:9000")
+            .count();
+        assert_eq!(
+            occurrences, 1,
+            "node should appear exactly once after recovery"
+        );
         assert_eq!(healthy.len(), 3);
     }
 

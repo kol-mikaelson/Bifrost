@@ -3,8 +3,8 @@
 //! Key types: [`ManagedTcpStream`], [`ClickHouseConnectionManager`], [`ClickHousePool`].
 
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use anyhow::Context;
@@ -37,7 +37,7 @@ impl std::ops::DerefMut for ManagedTcpStream {
 /// Picks backend nodes with a lock-free round-robin counter and always routes
 /// to the healthy replica list maintained by the health checker.
 pub struct ClickHouseConnectionManager {
-    state:   Arc<ClusterState>,
+    state: Arc<ClusterState>,
     counter: AtomicUsize,
 }
 
@@ -51,7 +51,7 @@ impl ClickHouseConnectionManager {
 }
 
 impl managed::Manager for ClickHouseConnectionManager {
-    type Type  = ManagedTcpStream;
+    type Type = ManagedTcpStream;
     type Error = anyhow::Error;
 
     async fn create(&self) -> Result<ManagedTcpStream, anyhow::Error> {

@@ -19,7 +19,7 @@ use tokio::net::TcpStream;
 pub trait ProtocolHandler: Send + Sync {
     async fn intercept_handshake(
         &self,
-        client:  &mut TcpStream,
+        client: &mut TcpStream,
         backend: TcpStream,
     ) -> Result<TcpStream>;
 }

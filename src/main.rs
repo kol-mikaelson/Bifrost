@@ -18,11 +18,7 @@ use protocol::ClickHousePassThrough;
 use state::{ClusterState, spawn_health_checker};
 
 /// ClickHouse replica addresses.
-const CLICKHOUSE_NODES: [&str; 3] = [
-    "node1:9000",
-    "node2:9000",
-    "node3:9000",
-];
+const CLICKHOUSE_NODES: [&str; 3] = ["node1:9000", "node2:9000", "node3:9000"];
 
 /// Inbound listener address.
 const PROXY_LISTEN_ADDR: &str = "0.0.0.0:9001";
@@ -47,8 +43,7 @@ async fn main() -> anyhow::Result<()> {
     spawn_health_checker(state.clone());
     info!("Health checker spawned");
 
-    let pool = build_pool(state, POOL_MAX_SIZE)
-        .context("failed to build connection pool")?;
+    let pool = build_pool(state, POOL_MAX_SIZE).context("failed to build connection pool")?;
     info!(max_size = POOL_MAX_SIZE, "Connection pool ready");
 
     let listener = TcpListener::bind(PROXY_LISTEN_ADDR)
