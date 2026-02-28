@@ -1,12 +1,7 @@
-//! # Module: state
+//! Shared cluster state and background health checker.
 //!
-//! Manages the live view of which ClickHouse replicas are currently healthy.
-//!
-//! ## Responsibilities
-//! - Hold the static list of all known replica addresses.
-//! - Maintain a concurrently-readable, exclusively-writable list of *healthy* nodes.
-//! - Run a background Tokio task that probes each node via TCP every 5 seconds,
-//!   updating the healthy list without any blocking I/O.
+//! Maintains a concurrently-readable list of healthy ClickHouse replicas,
+//! updated by a Tokio task that probes every node via TCP every 5 seconds.
 
 use std::{sync::Arc, time::Duration};
 
@@ -17,36 +12,25 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-// ---------------------------------------------------------------------------
-// ClusterState
-// ---------------------------------------------------------------------------
-
-/// Shared state describing the health of the ClickHouse replica cluster.
+/// Shared state describing ClickHouse replica health.
 ///
-/// `all_nodes` is set once at startup and never mutated.
-/// `healthy_nodes` is updated concurrently by the health-checker background task.
-///
-/// Both the health-checker and the connection-pool manager hold an `Arc<ClusterState>`,
-/// so no other synchronisation primitives are needed at the call sites.
+/// `all_nodes` is set at startup and never mutated.
+/// `healthy_nodes` is updated concurrently by the health-checker task.
 #[derive(Debug)]
 pub struct ClusterState {
-    /// Immutable full list of replica addresses (e.g. `"node1:9000"`).
+    /// Full list of replica addresses (e.g. `"node1:9000"`).
     pub all_nodes: Vec<String>,
 
-    /// Subset of `all_nodes` that are currently reachable.
+    /// Currently reachable subset of `all_nodes`.
     ///
-    /// Uses `tokio::sync::RwLock` (not `std::sync::RwLock`) so that waiting
-    /// for the write-lock yields to the Tokio executor instead of blocking the
-    /// OS thread, preserving throughput across the whole runtime.
+    /// Uses `tokio::sync::RwLock` so waiters yield to the executor rather
+    /// than blocking an OS thread.
     pub healthy_nodes: Arc<RwLock<Vec<String>>>,
 }
 
 impl ClusterState {
-    /// Build a new `ClusterState`.
-    ///
-    /// All nodes start in the *healthy* list on the assumption that they are
-    /// reachable until proven otherwise.  The health-checker will correct this
-    /// within the first 5-second sweep if any node is already down.
+    /// Create a new `ClusterState`. All nodes start as healthy until the first
+    /// health-check sweep (within 5 seconds) can correct the list.
     pub fn new(nodes: Vec<String>) -> Arc<Self> {
         Arc::new(Self {
             healthy_nodes: Arc::new(RwLock::new(nodes.clone())),
@@ -55,41 +39,20 @@ impl ClusterState {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Health Checker
-// ---------------------------------------------------------------------------
-
-/// Spawn a background Tokio task that actively probes every replica in
-/// `state.all_nodes` every **5 seconds**, updating `state.healthy_nodes`.
+/// Spawn a background task that probes every replica every 5 seconds and
+/// updates `state.healthy_nodes`.
 ///
-/// ### Design notes
-///
-/// * **Concurrent probes** – all three nodes are probed in parallel via
-///   `tokio::join!` so the entire sweep takes ≤ 2 s (the per-node timeout)
-///   rather than up to 6 s if done sequentially.
-///
-/// * **No blocking I/O** – `TcpStream::connect` is the Tokio async variant;
-///   `std::net::TcpStream` is never used inside async context.
-///
-/// * **Interval vs. sleep** – `tokio::time::interval` self-corrects for drift
-///   (each tick is anchored to the start of the previous period), whereas
-///   `sleep(5s)` would accumulate drift over time.
-///
-/// * **Write-lock scope** – the lock is acquired *after* all three TCP probes
-///   complete so reads from the connection pool are never blocked for longer
-///   than a single write-lock operation (a Vec swap).
+/// All nodes are probed concurrently via `join_all`, so one sweep takes at
+/// most 2 s (the per-node timeout) regardless of cluster size.
 pub fn spawn_health_checker(state: Arc<ClusterState>) {
     tokio::spawn(async move {
         let mut tick = interval(Duration::from_secs(5));
 
         loop {
             tick.tick().await;
-            info!("Health check sweep starting");
+            info!("health check sweep starting");
 
-            // Probe all nodes concurrently.
-            // Each future resolves independently; failures do not cancel siblings.
             let probes: Vec<(String, bool)> = {
-                // Build one probe future per node.
                 let futures: Vec<_> = state
                     .all_nodes
                     .iter()
@@ -102,58 +65,49 @@ pub fn spawn_health_checker(state: Arc<ClusterState>) {
                     })
                     .collect();
 
-                // Drive all probes to completion simultaneously.
                 futures::future::join_all(futures).await
             };
 
-            // Acquire a single write lock for the entire update to minimise
-            // contention: one lock acquisition vs. one per node.
+            // Acquire a single write lock for the entire update.
             let mut healthy = state.healthy_nodes.write().await;
 
             for (node, reachable) in probes {
                 if reachable {
                     if !healthy.contains(&node) {
-                        info!(node = %node, "Node recovered — adding to healthy pool");
+                        info!(node = %node, "node recovered — adding to healthy pool");
                         healthy.push(node);
                     } else {
-                        debug!(node = %node, "Node healthy");
+                        debug!(node = %node, "node healthy");
                     }
+                } else if let Some(pos) = healthy.iter().position(|n| n == &node) {
+                    warn!(node = %node, "node unreachable — removing from healthy pool");
+                    healthy.swap_remove(pos);
                 } else {
-                    if let Some(pos) = healthy.iter().position(|n| n == &node) {
-                        warn!(node = %node, "Node unreachable — removing from healthy pool");
-                        healthy.swap_remove(pos); // O(1) removal; order is not significant
-                    } else {
-                        debug!(node = %node, "Node still unreachable");
-                    }
+                    debug!(node = %node, "node still unreachable");
                 }
             }
 
             info!(
                 healthy_count = healthy.len(),
                 total = state.all_nodes.len(),
-                "Health check sweep complete"
+                "health check sweep complete"
             );
         }
     });
 }
 
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
-/// Attempt a lightweight TCP connection to `addr` within a 2-second window.
+/// Attempt a TCP connection to `addr` within 2 seconds.
 ///
-/// Returns `true` if the TCP handshake completes successfully.
-/// The connection is **immediately dropped** — we only need proof of liveness,
-/// not an open socket.
+/// Returns `true` if the handshake succeeded. The connection is dropped
+/// immediately — we only need proof of liveness.
 async fn probe_node(addr: &str) -> bool {
     match timeout(Duration::from_secs(2), TcpStream::connect(addr)).await {
-        Ok(Ok(_stream)) => true,   // handshake succeeded; stream drops here
-        Ok(Err(e))      => {
+        Ok(Ok(_)) => true,
+        Ok(Err(e)) => {
             debug!(addr = %addr, error = %e, "TCP connect failed");
             false
         }
-        Err(_)          => {
+        Err(_) => {
             debug!(addr = %addr, "TCP connect timed out");
             false
         }
@@ -226,7 +180,7 @@ mod tests {
 
         let healthy = state.healthy_nodes.read().await;
         let occurrences = healthy.iter().filter(|n| n.as_str() == "node1:9000").count();
-        assert_eq!(occurrences, 1, "Node should appear exactly once after recovery");
+        assert_eq!(occurrences, 1, "node should appear exactly once after recovery");
         assert_eq!(healthy.len(), 3);
     }
 
