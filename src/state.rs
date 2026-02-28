@@ -159,3 +159,98 @@ async fn probe_node(addr: &str) -> bool {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_nodes() -> Vec<String> {
+        vec![
+            "node1:9000".to_string(),
+            "node2:9000".to_string(),
+            "node3:9000".to_string(),
+        ]
+    }
+
+    /// All nodes should be in the healthy list immediately after construction.
+    #[tokio::test]
+    async fn initial_state_all_nodes_healthy() {
+        let state = ClusterState::new(sample_nodes());
+        let healthy = state.healthy_nodes.read().await;
+        assert_eq!(*healthy, state.all_nodes);
+    }
+
+    /// Removing a single node should leave the rest intact and untouched.
+    #[tokio::test]
+    async fn remove_one_node_leaves_others() {
+        let state = ClusterState::new(sample_nodes());
+        {
+            let mut healthy = state.healthy_nodes.write().await;
+            if let Some(pos) = healthy.iter().position(|n| n == "node2:9000") {
+                healthy.swap_remove(pos);
+            }
+        }
+
+        let healthy = state.healthy_nodes.read().await;
+        assert_eq!(healthy.len(), 2);
+        assert!(!healthy.contains(&"node2:9000".to_string()));
+        assert!(healthy.contains(&"node1:9000".to_string()));
+        assert!(healthy.contains(&"node3:9000".to_string()));
+    }
+
+    /// A recovered node should be re-added exactly once (idempotent push guard).
+    #[tokio::test]
+    async fn recovered_node_appears_exactly_once() {
+        let state = ClusterState::new(sample_nodes());
+
+        // Evict node1.
+        {
+            let mut healthy = state.healthy_nodes.write().await;
+            healthy.retain(|n| n != "node1:9000");
+        }
+
+        // Simulate the health-checker re-adding it (twice, to check idempotency).
+        {
+            let mut healthy = state.healthy_nodes.write().await;
+            for _ in 0..2 {
+                let node = "node1:9000".to_string();
+                if !healthy.contains(&node) {
+                    healthy.push(node);
+                }
+            }
+        }
+
+        let healthy = state.healthy_nodes.read().await;
+        let occurrences = healthy.iter().filter(|n| n.as_str() == "node1:9000").count();
+        assert_eq!(occurrences, 1, "Node should appear exactly once after recovery");
+        assert_eq!(healthy.len(), 3);
+    }
+
+    /// When all nodes are unreachable, the healthy list should be empty.
+    #[tokio::test]
+    async fn all_nodes_down_yields_empty_healthy_list() {
+        let state = ClusterState::new(sample_nodes());
+        {
+            let mut healthy = state.healthy_nodes.write().await;
+            healthy.clear();
+        }
+
+        let healthy = state.healthy_nodes.read().await;
+        assert!(healthy.is_empty());
+    }
+
+    /// `all_nodes` must remain unchanged regardless of healthy list mutations.
+    #[tokio::test]
+    async fn all_nodes_is_immutable() {
+        let state = ClusterState::new(sample_nodes());
+        {
+            let mut healthy = state.healthy_nodes.write().await;
+            healthy.clear();
+        }
+        assert_eq!(state.all_nodes, sample_nodes());
+    }
+}

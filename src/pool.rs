@@ -195,3 +195,58 @@ pub fn build_pool(state: Arc<ClusterState>, max_size: usize) -> anyhow::Result<C
         .build()
         .context("failed to build ClickHouse connection pool")
 }
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::ClusterState;
+
+    fn make_state(nodes: &[&str]) -> Arc<ClusterState> {
+        ClusterState::new(nodes.iter().map(|s| s.to_string()).collect())
+    }
+
+    /// `build_pool` should succeed given valid state and a non-zero max size.
+    #[test]
+    fn build_pool_succeeds_with_valid_state() {
+        let state = make_state(&["node1:9000", "node2:9000"]);
+        let pool = build_pool(state, 4);
+        assert!(pool.is_ok(), "build_pool should not fail");
+    }
+
+    /// `build_pool` with max_size = 1 should still succeed.
+    #[test]
+    fn build_pool_min_pool_size_one() {
+        let state = make_state(&["node1:9000"]);
+        let pool = build_pool(state, 1);
+        assert!(pool.is_ok());
+    }
+
+    /// The round-robin counter wraps correctly and stays within bounds of the
+    /// node list. We call `fetch_add` directly on the struct's counter to avoid
+    /// needing a live TCP connection.
+    #[test]
+    fn round_robin_counter_wraps_within_node_count() {
+        let state = make_state(&["node1:9000", "node2:9000", "node3:9000"]);
+        let mgr = ClickHouseConnectionManager::new(state);
+        let node_count = 3;
+
+        // Simulate 9 sequential `create()` calls and verify the modulo wraps.
+        for i in 0..9usize {
+            let idx = mgr.counter.fetch_add(1, Ordering::Relaxed) % node_count;
+            assert!(idx < node_count, "idx {idx} must be < {node_count}");
+            assert_eq!(idx, i % node_count);
+        }
+    }
+
+    /// `ClickHouseConnectionManager::new` initialises the counter at 0.
+    #[test]
+    fn manager_counter_starts_at_zero() {
+        let state = make_state(&["node1:9000"]);
+        let mgr = ClickHouseConnectionManager::new(state);
+        assert_eq!(mgr.counter.load(Ordering::Relaxed), 0);
+    }
+}
