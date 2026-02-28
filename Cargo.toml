@@ -1,0 +1,36 @@
+[package]
+name    = "bifrost"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "bifrost"
+path = "src/main.rs"
+
+[dependencies]
+# Async runtime - multi-thread scheduler + TCP networking + timers + sync primitives
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "net",
+    "io-util",
+    "time",
+    "macros",
+    "sync",
+] }
+
+# Connection pooling via the managed::Manager trait
+deadpool = { version = "0.12", features = ["managed"] }
+
+# Ergonomic error handling (anyhow for application-level, thiserror for library types)
+anyhow    = "1"
+thiserror = "1"
+
+# Structured, async-friendly logging
+tracing            = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Enables async fn inside traits on stable Rust (needed until AFIT stabilises fully)
+async-trait = "0.1"
+
+# Utilities like join_all for driving multiple futures concurrently
+futures = "0.3"
